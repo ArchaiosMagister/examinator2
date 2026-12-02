@@ -73,13 +73,16 @@ async function downloadAll(cacheName) {
 const SCOPE = new URL(self.registration.scope);
 const HOME = new URL('./index.html', SCOPE).href;
 // CacheStorage is shared by the origin. Read only caches owned by this app.
+const MANUAL_PREFIX = VERSION + '-manual-';
+const READY_MARKER = new URL('./__offline_ready__', SCOPE).href;
 async function matchOwn(request) {
-  for (const name of await caches.keys()) {
-    if (!name.startsWith(PREFIX)) continue;
-    const hit = await caches.match(request, { cacheName: name });
-    if (hit) return hit;
+  const names = (await caches.keys()).filter(name => name.startsWith(MANUAL_PREFIX)).reverse();
+  for (const name of names) {
+    const cache = await caches.open(name);
+    if (!await cache.match(READY_MARKER)) continue;
+    return cache.match(request);
   }
-  return undefined;
+  return caches.match(request, { cacheName: VERSION });
 }
 const assets = new Set(PRECACHE.map((p) => new URL(p, self.registration.scope).href));
 
@@ -113,12 +116,14 @@ self.addEventListener('message', (event) => {
   if (event.data.type !== 'REFRESH_OFFLINE') return;
   const replyPort = event.ports && event.ports[0];
   event.waitUntil((async () => {
-    const stagingName = PREFIX + 'manual-' + Date.now();
+    const stagingName = MANUAL_PREFIX + Date.now();
     try {
       const count = await downloadAll(stagingName);
+      const staging = await caches.open(stagingName);
+      await staging.put(READY_MARKER, new Response('ready'));
       const existing = await caches.keys();
       await Promise.all(existing
-        .filter((name) => name.startsWith(PREFIX) && name !== stagingName)
+        .filter((name) => (name === VERSION || name.startsWith(MANUAL_PREFIX)) && name !== stagingName)
         .map((name) => caches.delete(name)));
       if (replyPort) replyPort.postMessage({ ok: true, count });
     } catch (error) {
