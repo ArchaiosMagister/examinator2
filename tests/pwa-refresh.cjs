@@ -150,6 +150,7 @@ const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
         clients: { claim: async () => {} }
       },
       fetch: async (request) => {
+        if (request.mode === 'navigate') throw Error('offline');
         activeFetches++;
         peakFetches = Math.max(peakFetches, activeFetches);
         stagedRequests.push(request);
