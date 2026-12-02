@@ -9,6 +9,10 @@ const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
 
 (async () => {
   const html = read('index.html');
+  const manifest = JSON.parse(read('manifest.webmanifest'));
+  assert.equal(new URL(manifest.id,'https://example.test').pathname,'/examinator2/');
+  assert.equal(manifest.start_url,'./');
+  assert.equal(manifest.scope,'./');
   assert.match(html, /id="btnUpdate"/);
   assert.ok(html.indexOf('id="btnUpdate"') < html.indexOf('id="btnPdf"'));
 
