@@ -1,6 +1,6 @@
 /* Recursos locales para uso offline; nunca consultamos GeneradorExamenes al ejecutar. */
 'use strict';
-const VERSION = 'examinator2-v1.1.7-exam-integrity-20261122';
+const VERSION = 'examinator2-v1.1.7-pwa-isolation-20261202';
 const PREFIX = 'examinator2-';
 const PRECACHE = [
   "./",
@@ -70,7 +70,17 @@ async function downloadAll(cacheName) {
   return PRECACHE.length;
 }
 
-const HOME = new URL('./index.html', self.registration.scope).href;
+const SCOPE = new URL(self.registration.scope);
+const HOME = new URL('./index.html', SCOPE).href;
+// CacheStorage is shared by the origin. Read only caches owned by this app.
+async function matchOwn(request) {
+  for (const name of await caches.keys()) {
+    if (!name.startsWith(PREFIX)) continue;
+    const hit = await caches.match(request, { cacheName: name });
+    if (hit) return hit;
+  }
+  return undefined;
+}
 const assets = new Set(PRECACHE.map((p) => new URL(p, self.registration.scope).href));
 
 self.addEventListener('install', (event) => {
@@ -123,23 +133,22 @@ self.addEventListener('message', (event) => {
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
-  if (url.origin !== self.location.origin) return;
-  if (event.request.mode === 'navigate') {
+  if (url.origin !== SCOPE.origin || !url.pathname.startsWith(SCOPE.pathname)) return;
+  if (event.request.mode === 'navigate' && (url.pathname === SCOPE.pathname || url.pathname === new URL(HOME).pathname)) {
     event.respondWith((async () => {
       try {
         const online = await fetch(event.request);
         if (online.ok) return online;
       } catch (_) { /* offline */ }
-      return (await caches.match(HOME)) || Response.error();
+      return (await matchOwn(HOME)) || Response.error();
     })());
     return;
   }
   if (!assets.has(url.href)) return; // Perseus y otros datos externos siguen siendo opcionales
   event.respondWith((async () => {
-    const cached = await caches.match(event.request);
+    const cached = await matchOwn(event.request);
     if (cached) return cached;
     const online = await fetch(event.request);
-    if (online.ok) (await caches.open(VERSION)).put(event.request, online.clone());
     return online;
   })());
 });
