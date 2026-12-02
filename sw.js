@@ -1,6 +1,6 @@
 /* Recursos locales para uso offline; nunca consultamos GeneradorExamenes al ejecutar. */
 'use strict';
-const VERSION = 'examinator2-v1.1.7-exam-integrity-20261122';
+const VERSION = 'examinator2-v1.1.7-pwa-isolation-20261202';
 const PREFIX = 'examinator2-';
 const PRECACHE = [
   "./",
@@ -70,7 +70,20 @@ async function downloadAll(cacheName) {
   return PRECACHE.length;
 }
 
-const HOME = new URL('./index.html', self.registration.scope).href;
+const SCOPE = new URL(self.registration.scope);
+const HOME = new URL('./index.html', SCOPE).href;
+// CacheStorage is shared by the origin. Read only caches owned by this app.
+const MANUAL_PREFIX = VERSION + '-manual-';
+const READY_MARKER = new URL('./__offline_ready__', SCOPE).href;
+async function matchOwn(request) {
+  const names = (await caches.keys()).filter(name => name.startsWith(MANUAL_PREFIX)).reverse();
+  for (const name of names) {
+    const cache = await caches.open(name);
+    if (!await cache.match(READY_MARKER)) continue;
+    return cache.match(request);
+  }
+  return caches.match(request, { cacheName: VERSION });
+}
 const assets = new Set(PRECACHE.map((p) => new URL(p, self.registration.scope).href));
 
 self.addEventListener('install', (event) => {
@@ -103,12 +116,14 @@ self.addEventListener('message', (event) => {
   if (event.data.type !== 'REFRESH_OFFLINE') return;
   const replyPort = event.ports && event.ports[0];
   event.waitUntil((async () => {
-    const stagingName = PREFIX + 'manual-' + Date.now();
+    const stagingName = MANUAL_PREFIX + Date.now();
     try {
       const count = await downloadAll(stagingName);
+      const staging = await caches.open(stagingName);
+      await staging.put(READY_MARKER, new Response('ready'));
       const existing = await caches.keys();
       await Promise.all(existing
-        .filter((name) => name.startsWith(PREFIX) && name !== stagingName)
+        .filter((name) => (name === VERSION || name.startsWith(MANUAL_PREFIX)) && name !== stagingName)
         .map((name) => caches.delete(name)));
       if (replyPort) replyPort.postMessage({ ok: true, count });
     } catch (error) {
@@ -123,23 +138,22 @@ self.addEventListener('message', (event) => {
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
-  if (url.origin !== self.location.origin) return;
-  if (event.request.mode === 'navigate') {
+  if (url.origin !== SCOPE.origin || !url.pathname.startsWith(SCOPE.pathname)) return;
+  if (event.request.mode === 'navigate' && (url.pathname === SCOPE.pathname || url.pathname === new URL(HOME).pathname)) {
     event.respondWith((async () => {
       try {
         const online = await fetch(event.request);
         if (online.ok) return online;
       } catch (_) { /* offline */ }
-      return (await caches.match(HOME)) || Response.error();
+      return (await matchOwn(HOME)) || Response.error();
     })());
     return;
   }
   if (!assets.has(url.href)) return; // Perseus y otros datos externos siguen siendo opcionales
   event.respondWith((async () => {
-    const cached = await caches.match(event.request);
+    const cached = await matchOwn(event.request);
     if (cached) return cached;
     const online = await fetch(event.request);
-    if (online.ok) (await caches.open(VERSION)).put(event.request, online.clone());
     return online;
   })());
 });

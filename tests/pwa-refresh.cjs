@@ -9,6 +9,10 @@ const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
 
 (async () => {
   const html = read('index.html');
+  const manifest = JSON.parse(read('manifest.webmanifest'));
+  assert.equal(new URL(manifest.id,'https://example.test').pathname,'/examinator2/');
+  assert.equal(manifest.start_url,'./');
+  assert.equal(manifest.scope,'./');
   assert.match(html, /id="btnUpdate"/);
   assert.ok(html.indexOf('id="btnUpdate"') < html.indexOf('id="btnPdf"'));
 
@@ -110,8 +114,10 @@ const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
   // después de completar íntegramente la descarga y no se toca IndexedDB.
   async function simulateRefresh(fail) {
     const callbacks = {};
-    const oldCache = 'examinator2-v2-bancos-20261117';
-    const cacheData = new Map([[oldCache, new Map([['versión anterior', true]])]]);
+    const oldCache = read('sw.js').match(/const VERSION = '([^']+)'/)[1];
+    const foreign = 'other-app';
+    const home = 'https://example.org/examinator2/index.html';
+    const cacheData = new Map([[oldCache, new Map([['versión anterior', true]])], [foreign, new Map([[home, 'WRONG APP']])]]);
     const stagedRequests = [];
     const hits = new Map();
     let activeFetches = 0, peakFetches = 0;
@@ -120,17 +126,21 @@ const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
       Request: class {
         constructor(url, options) { this.url = url; this.cache = options.cache; }
       },
-      Response: { error() { return 'not-found'; } },
+      Response: class { constructor(value) { this.value = value; } static error() { return 'not-found'; } },
       caches: {
         open: async (name) => {
           if (!cacheData.has(name)) cacheData.set(name, new Map());
           return {
-            async put(url, response) { cacheData.get(name).set(url, response); }
+            async put(url, response) { cacheData.get(name).set(url, response); },
+            async match(key) { return cacheData.get(name).get(typeof key === 'string' ? key : key.url); }
           };
         },
         keys: async () => [...cacheData.keys()],
         delete: async (name) => cacheData.delete(name),
-        match: async () => null
+        match: async (key, options) => {
+          assert.ok(options?.cacheName, 'No buscar en todo el origen');
+          return cacheData.get(options.cacheName)?.get(typeof key === 'string' ? key : key.url);
+        }
       },
       self: {
         registration: { scope: 'https://example.org/examinator2/' },
@@ -140,6 +150,7 @@ const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
         clients: { claim: async () => {} }
       },
       fetch: async (request) => {
+        if (request.mode === 'navigate') throw Error('offline');
         activeFetches++;
         peakFetches = Math.max(peakFetches, activeFetches);
         stagedRequests.push(request);
@@ -165,7 +176,15 @@ const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
       waitUntil(promise) { task = promise; }
     });
     await task;
-    return { cacheData, answer, stagedRequests, hits, peakFetches, oldCache };
+    let navigation;
+    callbacks.fetch({request:{method:'GET',mode:'navigate',url:home},respondWith(p){navigation=p;}});
+    const offline = await navigation;
+    assert.notEqual(offline, 'WRONG APP');
+    let intercepted = false;
+    callbacks.fetch({request:{method:'GET',mode:'navigate',url:'https://example.org/Other/'},respondWith(){intercepted=true;}});
+    assert.equal(intercepted,false,'No interceptar otras aplicaciones');
+    assert.ok(cacheData.has(foreign));
+    return { cacheData, answer, stagedRequests, hits, peakFetches, oldCache, foreign };
   }
   const success = await simulateRefresh(false);
   assert.equal(success.answer.ok, true);
@@ -180,7 +199,7 @@ const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
   assert.ok(failure.answer.error.includes('js/motor.js'));
   assert.ok(failure.answer.error.includes('HTTP 404'), 'Identificar el recurso que falla');
   assert.equal(failure.hits.get('https://example.org/examinator2/js/motor.js'), 3);
-  assert.deepEqual([...failure.cacheData.keys()], [failure.oldCache], 'La caché anterior permanece intacta');
+  assert.deepEqual([...failure.cacheData.keys()], [failure.oldCache, failure.foreign], 'La caché anterior y la ajena permanecen intactas');
 
   assert.ok(!read('js/pwa.js').includes('localStorage.clear('));
   assert.ok(!read('sw.js').includes('indexedDB.deleteDatabase'));
